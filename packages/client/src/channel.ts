@@ -244,17 +244,26 @@ export class WsChannel {
       return this.tryLeaderFallback();
     }
     try {
+      let token: string | undefined;
+      try {
+        token = this.options.getToken ? await this.options.getToken() : undefined;
+      } catch (err) {
+        this.emitError(err instanceof Error ? err : new Error(String(err)));
+        return this.tryLeaderFallback();
+      }
       const worker = new SharedWorker(workerUrl, {
         name: this.options.channelKey || 'ws-channel',
         type: 'module',
       } as any);
       this.sharedMode = 'worker';
       worker.port.start();
-      // Handler must be attached before init to avoid missing ready-bridge
+      // Handler must be attached before init to avoid missing ready-bridge.
+      // Token must be on init: SharedWorker owns the socket and cannot call getToken.
       return await this.attachSharedPort(worker.port, {
         type: 'init',
         url: this.options.url,
         channelKey: this.options.channelKey || this.options.url,
+        token,
       });
     } catch {
       return this.tryLeaderFallback();
