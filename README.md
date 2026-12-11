@@ -90,7 +90,8 @@ Tab C ──port──┘
 - Server-driven heartbeat + idle close (zombie)
 - Soft limits: `maxConnections`, `acceptRatePerSec`
 - `onRequest(method, params, ctx)` → response; `ctx.sendEvent` / `setServiceReady` / `setFrozen` / `close`
-- Метрики: `connections_current`, `accepts`, `closes`, `zombie_closes`, `rejects`
+- Метрики: `connections_current`, `accepts`, `closes`, `zombie_closes`, `rejects`, `client_reports`
+- Опционально браузер → сервер: `clientMetrics: true | { ttfr, tabs }` → `request('client.metrics')`; snapshots через `getClientMetrics()` (subject/session, `ttfrMs`, `tabs`, `sharedMode`)
 
 Single-node MVP (Redis / sticky / resume — вне скоупа).
 
