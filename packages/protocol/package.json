@@ -1,0 +1,22 @@
+{
+  "name": "@mobilon/ws-channel-protocol",
+  "version": "0.1.0",
+  "description": "ws-channel protocol types and helpers",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  },
+  "license": "UNLICENSED"
+}

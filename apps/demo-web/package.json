@@ -1,0 +1,17 @@
+{
+  "name": "@mobilon/ws-channel-demo-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ws-channel demo browser UI",
+  "scripts": {
+    "build": "node ./build.mjs"
+  },
+  "dependencies": {
+    "@mobilon/ws-channel-client": "0.1.0",
+    "@mobilon/ws-channel-protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  },
+  "license": "UNLICENSED"
+}

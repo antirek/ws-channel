@@ -1,0 +1,172 @@
+export const PROTOCOL_VERSION = 1 as const;
+
+export type LevelState = 'down' | 'pending' | 'up';
+
+export interface Levels {
+  transport: LevelState;
+  protocol: LevelState;
+  service: LevelState;
+}
+
+export function isReady(levels: Levels): boolean {
+  return (
+    levels.transport === 'up' &&
+    levels.protocol === 'up' &&
+    levels.service === 'up'
+  );
+}
+
+export type FrameType =
+  | 'hello'
+  | 'welcome'
+  | 'ping'
+  | 'pong'
+  | 'request'
+  | 'response'
+  | 'event'
+  | 'service.ready'
+  | 'service.not_ready';
+
+export interface BaseFrame {
+  v: typeof PROTOCOL_VERSION;
+  type: FrameType;
+}
+
+export interface HelloFrame extends BaseFrame {
+  type: 'hello';
+  token?: string;
+  clientInfo?: Record<string, unknown>;
+}
+
+export interface WelcomeFrame extends BaseFrame {
+  type: 'welcome';
+  sessionId: string;
+  pingIntervalMs: number;
+  serverTime: number;
+}
+
+export interface PingFrame extends BaseFrame {
+  type: 'ping';
+  intervalMs: number;
+}
+
+export interface PongFrame extends BaseFrame {
+  type: 'pong';
+}
+
+export interface RequestFrame extends BaseFrame {
+  type: 'request';
+  id: number;
+  method: string;
+  params?: unknown;
+}
+
+export interface ResponseFrame extends BaseFrame {
+  type: 'response';
+  id: number;
+  ok: boolean;
+  result?: unknown;
+  error?: { code: string; message: string; data?: unknown };
+}
+
+export interface EventFrame extends BaseFrame {
+  type: 'event';
+  name: string;
+  payload?: unknown;
+}
+
+export interface ServiceReadyFrame extends BaseFrame {
+  type: 'service.ready';
+}
+
+export interface ServiceNotReadyFrame extends BaseFrame {
+  type: 'service.not_ready';
+  reason?: string;
+}
+
+export type Frame =
+  | HelloFrame
+  | WelcomeFrame
+  | PingFrame
+  | PongFrame
+  | RequestFrame
+  | ResponseFrame
+  | EventFrame
+  | ServiceReadyFrame
+  | ServiceNotReadyFrame;
+
+export function serializeFrame(frame: Frame): string {
+  return JSON.stringify(frame);
+}
+
+export function parseFrame(raw: string): Frame {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new ProtocolError('invalid_json', 'Frame is not valid JSON');
+  }
+  if (!data || typeof data !== 'object') {
+    throw new ProtocolError('invalid_frame', 'Frame must be an object');
+  }
+  const obj = data as Record<string, unknown>;
+  if (obj.v !== PROTOCOL_VERSION) {
+    throw new ProtocolError(
+      'unsupported_version',
+      `Unsupported protocol v=${String(obj.v)}`,
+    );
+  }
+  if (typeof obj.type !== 'string') {
+    throw new ProtocolError('invalid_frame', 'Missing frame type');
+  }
+  return obj as unknown as Frame;
+}
+
+export class ProtocolError extends Error {
+  readonly code: string;
+  readonly data?: unknown;
+
+  constructor(code: string, message: string, data?: unknown) {
+    super(message);
+    this.name = 'ProtocolError';
+    this.code = code;
+    this.data = data;
+  }
+}
+
+export class NotReadyError extends Error {
+  readonly code = 'not_ready';
+
+  constructor(message = 'Channel is not ready') {
+    super(message);
+    this.name = 'NotReadyError';
+  }
+}
+
+export class TimeoutError extends Error {
+  readonly code = 'timeout';
+
+  constructor(message = 'Request timed out') {
+    super(message);
+    this.name = 'TimeoutError';
+  }
+}
+
+export class ConnectionClosedError extends Error {
+  readonly code = 'connection_closed';
+
+  constructor(message = 'Connection closed') {
+    super(message);
+    this.name = 'ConnectionClosedError';
+  }
+}
+
+/** Full jitter delay: random in [0, min(cap, base * 2^attempt)] */
+export function fullJitterDelayMs(
+  attempt: number,
+  baseMs = 500,
+  capMs = 30_000,
+): number {
+  const exp = Math.min(capMs, baseMs * 2 ** Math.max(0, attempt));
+  return Math.floor(Math.random() * (exp + 1));
+}

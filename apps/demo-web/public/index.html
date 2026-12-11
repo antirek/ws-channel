@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ws-channel demo</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <h1>ws-channel demo</h1>
+    <p class="sub">#17297 · READY = transport ∧ protocol ∧ service</p>
+  </header>
+
+  <section class="status">
+    <div class="pill" id="readyPill">not ready</div>
+    <div class="levels" id="levels">
+      <span data-k="transport">transport: —</span>
+      <span data-k="protocol">protocol: —</span>
+      <span data-k="service">service: —</span>
+    </div>
+    <dl class="meta">
+      <div><dt>session</dt><dd id="sessionId">—</dd></div>
+      <div><dt>shared</dt><dd id="sharedMode">—</dd></div>
+      <div><dt>tab</dt><dd id="tabId">—</dd></div>
+      <div><dt>server WS</dt><dd id="connCount">—</dd></div>
+    </dl>
+  </section>
+
+  <section class="actions">
+    <h2>Scenarios</h2>
+    <div class="row">
+      <button type="button" id="btnFreeze">Freeze pings</button>
+      <button type="button" id="btnUnfreeze">Unfreeze</button>
+      <button type="button" id="btnSvcDown">Service down</button>
+      <button type="button" id="btnSvcUp">Service up</button>
+      <button type="button" id="btnFlap">Flap (close)</button>
+      <button type="button" id="btnEcho">Echo request</button>
+      <button type="button" id="btnBroadcast">Broadcast event</button>
+      <button type="button" id="btnForce">forceReconnect</button>
+    </div>
+    <label class="transport">
+      Transport
+      <select id="transport">
+        <option value="shared">shared (SharedWorker)</option>
+        <option value="direct">direct</option>
+      </select>
+    </label>
+    <button type="button" id="btnRestart">Restart client</button>
+  </section>
+
+  <section class="log-wrap">
+    <h2>Log</h2>
+    <pre id="log"></pre>
+  </section>
+
+  <script type="module" src="/main.js"></script>
+</body>
+</html>

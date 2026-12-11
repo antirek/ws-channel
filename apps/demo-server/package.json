@@ -1,0 +1,20 @@
+{
+  "name": "@mobilon/ws-channel-demo-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ws-channel demo HTTP + WebSocket server",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@mobilon/ws-channel-server": "0.1.0",
+    "@mobilon/ws-channel-protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  },
+  "license": "UNLICENSED"
+}
