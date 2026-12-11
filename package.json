@@ -10,6 +10,7 @@
   "scripts": {
     "build": "npm run build -w @mobilon/ws-channel-protocol && npm run build -w @mobilon/ws-channel-server && npm run build -w @mobilon/ws-channel-client && npm run build -w @mobilon/ws-channel-demo-web && npm run build -w @mobilon/ws-channel-demo-server",
     "test": "npm run build && node --test --test-reporter=spec packages/protocol/dist/protocol.test.js packages/client/dist/levels.test.js packages/client/dist/client.test.js packages/client/dist/shared-owner.test.js packages/server/dist/server.test.js",
+    "test:e2e": "npm run build && npm --prefix e2e test",
     "demo": "npm run build && npm run start -w @mobilon/ws-channel-demo-server",
     "lint": "echo \"no eslint config yet\""
   },

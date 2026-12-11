@@ -173,10 +173,11 @@ export class SharedSocketOwner {
   attachPort(port: TabPort): void {
     this.ports.add(port);
     port.postMessage({type: 'ready-bridge'});
-    port.postMessage({type: 'levels', levels: {...this.levels}});
+    // session before levels so UI paint on ready already has sessionId
     if (this.sessionId) {
       port.postMessage({type: 'session', sessionId: this.sessionId});
     }
+    port.postMessage({type: 'levels', levels: {...this.levels}});
   }
 
   detachPort(port: TabPort): void {

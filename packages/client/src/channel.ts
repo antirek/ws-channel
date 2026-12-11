@@ -292,6 +292,10 @@ export class WsChannel {
           this.settlePending(msg.id, msg.ok, msg.result, msg.error);
         } else if (msg.type === 'session') {
           this.sessionId = msg.sessionId;
+          // Re-emit levels so UI can refresh sessionId without a level change
+          for (const fn of this.handlers.levels) {
+            fn(this.levels.getSnapshot(), this.levels.ready);
+          }
         }
       };
       port.postMessage(initMsg || {type: 'attach'});

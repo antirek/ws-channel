@@ -53,3 +53,5 @@ npm install && npm test && npm run demo
 ```
 
 Scenarios: freeze, service down/up, flap, multi-tab (shared → 1 connection).
+
+Browser smoke: `e2e/` (Playwright) — 2 pages → +1 `/metrics` connection, `sharedMode=worker`.
