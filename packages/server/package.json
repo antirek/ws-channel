@@ -1,6 +1,6 @@
 {
   "name": "@mobilon/ws-channel-server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "ws-channel Node server attach()",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,7 +10,9 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepublishOnly": "npm run build"

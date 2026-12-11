@@ -7,6 +7,11 @@ import {
   parseFrame,
   serializeFrame,
 } from '@mobilon/ws-channel-protocol';
+import {
+  CLIENT_METRICS_METHOD,
+  normalizeClientMetricsOption,
+  type ClientMetricsOption,
+} from './client-metrics';
 
 export type LevelSnap = {
   transport: string;
@@ -43,6 +48,8 @@ export interface SharedOwnerOptions {
   watchdogMultiplier?: number;
   /** If false, do not auto-reconnect after close */
   autoReconnect?: boolean;
+  /** Forward tab-count metrics to server when ports change */
+  clientMetrics?: ClientMetricsOption;
 }
 
 export class SharedSocketOwner {
@@ -68,6 +75,9 @@ export class SharedSocketOwner {
   private watchdog: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
+  private clientMetrics: ClientMetricsOption | undefined;
+  private nextOwnerRequestId = 10_000;
+  private serviceUp = false;
 
   constructor(options: SharedOwnerOptions) {
     this.url = options.url;
@@ -77,6 +87,7 @@ export class SharedSocketOwner {
     this.reconnectDelayMs = options.reconnectDelayMs ?? 500;
     this.watchdogMultiplier = options.watchdogMultiplier ?? 2;
     this.autoReconnect = options.autoReconnect !== false;
+    this.clientMetrics = options.clientMetrics;
   }
 
   getPortCount(): number {
@@ -138,6 +149,9 @@ export class SharedSocketOwner {
 
     if (m.type === 'init') {
       if (typeof m.token === 'string') this.setToken(m.token);
+      if ('clientMetrics' in m) {
+        this.clientMetrics = m.clientMetrics as ClientMetricsOption;
+      }
       this.attachPort(port);
       this.connect();
       return;
@@ -145,6 +159,11 @@ export class SharedSocketOwner {
 
     if (m.type === 'attach') {
       this.attachPort(port);
+      return;
+    }
+
+    if (m.type === 'get-tab-count') {
+      port.postMessage({type: 'tab-count', id: m.id, tabs: this.ports.size});
       return;
     }
 
@@ -178,6 +197,7 @@ export class SharedSocketOwner {
       port.postMessage({type: 'session', sessionId: this.sessionId});
     }
     port.postMessage({type: 'levels', levels: {...this.levels}});
+    this.maybeReportTabs();
   }
 
   detachPort(port: TabPort): void {
@@ -191,12 +211,42 @@ export class SharedSocketOwner {
       const sock = this.socket;
       this.socket = null;
       this.generation++;
+      this.serviceUp = false;
       try {
         sock?.close(1000, 'last tab');
       } catch {
         /* */
       }
       this.setLevels({transport: 'down'}, false);
+      return;
+    }
+    this.maybeReportTabs();
+  }
+
+  private maybeReportTabs(): void {
+    const flags = normalizeClientMetricsOption(this.clientMetrics);
+    if (!flags.enabled || !flags.tabs) return;
+    if (!this.serviceUp) return;
+    if (!this.socket || this.socket.readyState !== WS_OPEN) return;
+    const id = this.nextOwnerRequestId++;
+    try {
+      this.socket.send(
+        serializeFrame({
+          v: PROTOCOL_VERSION,
+          type: 'request',
+          id,
+          method: CLIENT_METRICS_METHOD,
+          params: {
+            v: 1,
+            trigger: 'tabs',
+            tabs: this.ports.size,
+            sharedMode: 'worker',
+            channelKey: this.channelKey,
+          },
+        }),
+      );
+    } catch {
+      /* ignore */
     }
   }
 
@@ -270,8 +320,11 @@ export class SharedSocketOwner {
         }
       } else if (frame.type === 'service.ready') {
         this.setLevels({service: 'up'});
+        this.serviceUp = true;
+        this.maybeReportTabs();
       } else if (frame.type === 'service.not_ready') {
         this.setLevels({service: 'down'});
+        this.serviceUp = false;
       } else if (frame.type === 'event') {
         this.broadcast({
           type: 'event',
@@ -382,6 +435,9 @@ export class SharedOwnerRegistry {
         url,
         channelKey: key,
         token: typeof msg.token === 'string' ? msg.token : undefined,
+        clientMetrics: 'clientMetrics' in msg ?
+          (msg.clientMetrics as ClientMetricsOption) :
+          this.defaults.clientMetrics,
         WebSocketImpl: this.WebSocketImpl,
       });
       this.owners.set(key, owner);

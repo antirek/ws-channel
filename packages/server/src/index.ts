@@ -32,9 +32,27 @@ export interface WsChannelServerOptions {
     params: unknown,
     ctx: ConnectionContext,
   ) => unknown | Promise<unknown>;
+  /** Browser client.metrics reports (optional observability) */
+  onClientMetrics?: (
+    report: ClientMetricsReport,
+    ctx: ConnectionContext,
+  ) => void | Promise<void>;
   /** When true (default), send service.ready after welcome+first ping cycle */
   autoServiceReady?: boolean;
   onMetrics?: (m: ServerMetrics) => void;
+}
+
+/** Payload from browser `request('client.metrics', …)`. */
+export interface ClientMetricsReport {
+  subject?: string;
+  sessionId: string;
+  v?: number;
+  ttfrMs?: number;
+  tabs?: number;
+  sharedMode?: string;
+  channelKey?: string;
+  trigger?: string;
+  updatedAt: number;
 }
 
 export interface ConnectionContext {
@@ -53,12 +71,16 @@ export interface ServerMetrics {
   force_reconnects: number;
   zombie_closes: number;
   rejects: number;
+  /** Count of client.metrics reports received */
+  client_reports: number;
 }
 
 export interface AttachedServer {
   close(): void;
   metrics: ServerMetrics;
   getConnectionCount(): number;
+  /** Latest client.metrics snapshot per session (cleared on disconnect) */
+  getClientMetrics(): ClientMetricsReport[];
 }
 
 interface ConnState {
@@ -89,14 +111,47 @@ export function attach(
     force_reconnects: 0,
     zombie_closes: 0,
     rejects: 0,
+    client_reports: 0,
   };
 
   const wss = new WebSocketServer({noServer: true});
   const conns = new Map<WebSocket, ConnState>();
+  const clientMetricsBySession = new Map<string, ClientMetricsReport>();
   let acceptsWindow = 0;
   let acceptsWindowStart = Date.now();
 
   const emitMetrics = () => options.onMetrics?.(metrics);
+
+  const CLIENT_METRICS_METHOD = 'client.metrics';
+
+  function ingestClientMetrics(
+    params: unknown,
+    ctx: ConnectionContext,
+  ): {ok: true} {
+    const p = (params && typeof params === 'object' ? params : {}) as Record<
+      string,
+      unknown
+    >;
+    const prev = clientMetricsBySession.get(ctx.sessionId);
+    const report: ClientMetricsReport = {
+      subject: ctx.subject,
+      sessionId: ctx.sessionId,
+      v: typeof p.v === 'number' ? p.v : 1,
+      ttfrMs: typeof p.ttfrMs === 'number' ? p.ttfrMs : prev?.ttfrMs,
+      tabs: typeof p.tabs === 'number' ? p.tabs : prev?.tabs,
+      sharedMode:
+        typeof p.sharedMode === 'string' ? p.sharedMode : prev?.sharedMode,
+      channelKey:
+        typeof p.channelKey === 'string' ? p.channelKey : prev?.channelKey,
+      trigger: typeof p.trigger === 'string' ? p.trigger : prev?.trigger,
+      updatedAt: Date.now(),
+    };
+    clientMetricsBySession.set(ctx.sessionId, report);
+    metrics.client_reports++;
+    emitMetrics();
+    void options.onClientMetrics?.(report, ctx);
+    return {ok: true};
+  }
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -245,9 +300,14 @@ export function attach(
 
       if (frame.type === 'request') {
         try {
-          const result = options.onRequest ?
-            await options.onRequest(frame.method, frame.params, ctx) :
-            {echo: frame.params};
+          let result: unknown;
+          if (frame.method === CLIENT_METRICS_METHOD) {
+            result = ingestClientMetrics(frame.params, ctx);
+          } else if (options.onRequest) {
+            result = await options.onRequest(frame.method, frame.params, ctx);
+          } else {
+            result = {echo: frame.params};
+          }
           ws.send(
             serializeFrame({
               v: PROTOCOL_VERSION,
@@ -276,6 +336,7 @@ export function attach(
 
     ws.on('close', () => {
       conns.delete(ws);
+      clientMetricsBySession.delete(sessionId);
       metrics.connections_current = conns.size;
       metrics.closes++;
       emitMetrics();
@@ -318,6 +379,7 @@ export function attach(
   return {
     metrics,
     getConnectionCount: () => conns.size,
+    getClientMetrics: () => [...clientMetricsBySession.values()],
     close() {
       clearInterval(pingTimer);
       for (const ws of conns.keys()) {

@@ -27,7 +27,12 @@ self.onconnect = (e: MessageEvent) => {
 
     if (!channelKey) return;
 
-    if (msg.type === 'attach' || msg.type === 'request' || msg.type === 'detach') {
+    if (
+      msg.type === 'attach' ||
+      msg.type === 'request' ||
+      msg.type === 'detach' ||
+      msg.type === 'get-tab-count'
+    ) {
       registry.dispatch(channelKey, port, msg);
     }
   };

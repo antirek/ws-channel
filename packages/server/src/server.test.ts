@@ -176,4 +176,33 @@ describe('ws-channel server', () => {
     ws.close();
     await new Promise((r) => setTimeout(r, 50));
   });
+
+  it('stores client.metrics reports per session', async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws-channel`);
+    await waitOpen(ws);
+    ws.send(serializeFrame({v: PROTOCOL_VERSION, type: 'hello', token: 'ok'}));
+    await nextFrame(ws); // welcome
+    await nextFrame(ws); // ping
+    ws.send(serializeFrame({v: PROTOCOL_VERSION, type: 'pong'}));
+    await new Promise((r) => setTimeout(r, 30));
+    const before = attached.metrics.client_reports;
+    ws.send(
+      serializeFrame({
+        v: PROTOCOL_VERSION,
+        type: 'request',
+        id: 7,
+        method: 'client.metrics',
+        params: {v: 1, trigger: 'ready', ttfrMs: 42, tabs: 3, sharedMode: 'worker'},
+      }),
+    );
+    const res = await nextFrame(ws);
+    assert.equal(res.type, 'response');
+    assert.equal((res as {ok: boolean}).ok, true);
+    assert.ok(attached.metrics.client_reports >= before + 1);
+    const clients = attached.getClientMetrics();
+    assert.ok(clients.some((c) => c.tabs === 3 && c.ttfrMs === 42));
+    ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(attached.getClientMetrics().length, 0);
+  });
 });

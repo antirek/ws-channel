@@ -10,10 +10,17 @@ import {
   parseFrame,
   serializeFrame,
 } from '@mobilon/ws-channel-protocol';
+import {
+  CLIENT_METRICS_METHOD,
+  ClientMetricsOption,
+  ClientMetricsPayload,
+  normalizeClientMetricsOption,
+} from './client-metrics';
 import {LevelController} from './levels';
 import {WS_OPEN, SocketLike, bindSocket, createSocket} from './ws-impl';
 
 export type TransportMode = 'direct' | 'shared';
+export type {ClientMetricsOption, ClientMetricsPayload, ClientMetricsFlags} from './client-metrics';
 
 export interface WsChannelOptions {
   url: string;
@@ -32,6 +39,11 @@ export interface WsChannelOptions {
   reconnectCapMs?: number;
   /** Stable ready ms before resetting backoff */
   stableReadyMs?: number;
+  /**
+   * Report browser metrics to server via `request('client.metrics')`.
+   * Off by default. `true` → ttfr + tabs; or pick fields explicitly.
+   */
+  clientMetrics?: ClientMetricsOption;
   WebSocketImpl?: new (url: string) => SocketLike;
 }
 
@@ -86,6 +98,9 @@ export class WsChannel {
   private sessionId: string | null = null;
   private sharedMode: 'direct' | 'worker' | 'leader' = 'direct';
   private wasReady = false;
+  private startAtMs: number | null = null;
+  private metricsReportedReady = false;
+  private sharedPort: MessagePort | null = null;
 
   constructor(options: WsChannelOptions) {
     this.options = {
@@ -104,8 +119,10 @@ export class WsChannel {
         this.wasReady = true;
         for (const fn of this.handlers.ready) fn();
         this.armStableReady();
+        void this.reportClientMetricsOnReady();
       } else if (!ready && this.wasReady) {
         this.wasReady = false;
+        this.metricsReportedReady = false;
         for (const fn of this.handlers.not_ready) fn();
         if (this.stableTimer) {
           clearTimeout(this.stableTimer);
@@ -139,6 +156,8 @@ export class WsChannel {
   async start(): Promise<void> {
     this.stopped = false;
     this.started = true;
+    this.startAtMs = Date.now();
+    this.metricsReportedReady = false;
     const mode = this.resolveTransport();
     if (mode === 'shared') {
       const ok = await this.tryStartShared();
@@ -146,6 +165,17 @@ export class WsChannel {
     }
     this.sharedMode = 'direct';
     this.connectDirect();
+  }
+
+  /** Manually push client metrics (respects `clientMetrics` flags). */
+  async reportClientMetrics(
+    trigger: ClientMetricsPayload['trigger'] = 'manual',
+  ): Promise<unknown> {
+    const flags = normalizeClientMetricsOption(this.options.clientMetrics);
+    if (!flags.enabled) return null;
+    if (!this.isReady) throw new NotReadyError();
+    const payload = await this.buildClientMetricsPayload(flags, trigger);
+    return this.request(CLIENT_METRICS_METHOD, payload);
   }
 
   stop(): void {
@@ -259,11 +289,15 @@ export class WsChannel {
       worker.port.start();
       // Handler must be attached before init to avoid missing ready-bridge.
       // Token must be on init: SharedWorker owns the socket and cannot call getToken.
+      const metricsFlags = normalizeClientMetricsOption(this.options.clientMetrics);
       return await this.attachSharedPort(worker.port, {
         type: 'init',
         url: this.options.url,
         channelKey: this.options.channelKey || this.options.url,
         token,
+        clientMetrics: metricsFlags.enabled ?
+          {ttfr: metricsFlags.ttfr, tabs: metricsFlags.tabs} :
+          false,
       });
     } catch {
       return this.tryLeaderFallback();
@@ -312,9 +346,7 @@ export class WsChannel {
   }
 
   private wireSharedBridge(port: MessagePort): void {
-    // Override request/start path for shared mode
-    (this as any)._sharedPort = port;
-    const origRequest = this.request.bind(this);
+    this.sharedPort = port;
     this.request = async (method: string, params?: unknown) => {
       if (!this.isReady) throw new NotReadyError();
       const id = this.nextRequestId++;
@@ -327,7 +359,68 @@ export class WsChannel {
         port.postMessage({type: 'request', id, method, params});
       });
     };
-    void origRequest;
+  }
+
+  private async reportClientMetricsOnReady(): Promise<void> {
+    const flags = normalizeClientMetricsOption(this.options.clientMetrics);
+    if (!flags.enabled || this.metricsReportedReady) return;
+    this.metricsReportedReady = true;
+    try {
+      await this.reportClientMetrics('ready');
+    } catch (err) {
+      this.emitError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private async buildClientMetricsPayload(
+    flags: {ttfr: boolean; tabs: boolean},
+    trigger: ClientMetricsPayload['trigger'],
+  ): Promise<ClientMetricsPayload> {
+    const payload: ClientMetricsPayload = {
+      v: 1,
+      trigger,
+      sharedMode: this.sharedMode,
+      channelKey: this.options.channelKey,
+    };
+    if (flags.ttfr && this.startAtMs != null && trigger === 'ready') {
+      payload.ttfrMs = Math.max(0, Date.now() - this.startAtMs);
+    }
+    if (flags.tabs) {
+      payload.tabs = await this.resolveTabCount();
+    }
+    return payload;
+  }
+
+  private async resolveTabCount(): Promise<number> {
+    if (this.sharedMode === 'worker' && this.sharedPort) {
+      const tabs = await this.querySharedTabCount(this.sharedPort);
+      if (tabs != null) return tabs;
+    }
+    return 1;
+  }
+
+  private querySharedTabCount(port: MessagePort): Promise<number | null> {
+    return new Promise((resolve) => {
+      const id = this.nextRequestId++;
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve(null);
+      }, 1_000);
+      const onMsg = (ev: MessageEvent) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'tab-count' && msg.id === id) {
+          cleanup();
+          resolve(typeof msg.tabs === 'number' ? msg.tabs : null);
+        }
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        port.removeEventListener('message', onMsg);
+      };
+      port.addEventListener('message', onMsg);
+      port.postMessage({type: 'get-tab-count', id});
+    });
   }
 
   private async tryLeaderFallback(): Promise<boolean> {
