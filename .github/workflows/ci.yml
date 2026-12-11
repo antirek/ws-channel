@@ -14,5 +14,6 @@ jobs:
         with:
           node-version: '20'
           cache: npm
-      - run: npm install
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
       - run: npm test
