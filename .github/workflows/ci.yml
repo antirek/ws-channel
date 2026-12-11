@@ -15,5 +15,9 @@ jobs:
           node-version: '20'
           cache: npm
           registry-url: https://registry.npmjs.org
+      # GHA cannot reach npm.services.mobilon.ru (public DNS → LAN).
+      # Workspaces link @mobilon/* locally; internal registry only for publish.
+      - name: CI .npmrc without @mobilon registry
+        run: printf '%s\n' 'registry=https://registry.npmjs.org/' > .npmrc
       - run: npm ci
       - run: npm test
