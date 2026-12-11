@@ -124,6 +124,12 @@ Single-node MVP (Redis / sticky / resume — вне скоупа).
 
 Publish target: внутренний npm registry, scope `@mobilon/*`.
 
+```bash
+npm run publish:registry   # protocol → client → server → http://npm.services.mobilon.ru/
+```
+
+Первый consumer spike: **umbo** (`VITE_WS_TRANSPORT=ws-channel`) — см. wiki `syntheses/ws-channel-umbo-spike.md`.
+
 ---
 
 ## Quick start

@@ -16,7 +16,11 @@
   },
   "files": ["dist"],
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json",
+    "prepublishOnly": "npm run build"
+  },
+  "publishConfig": {
+    "registry": "http://npm.services.mobilon.ru/"
   },
   "dependencies": {
     "@mobilon/ws-channel-protocol": "0.1.0",

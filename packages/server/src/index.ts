@@ -24,6 +24,9 @@ export interface WsChannelServerOptions {
   authenticate?: (token: string | undefined, hello: Frame) =>
     | AuthenticateResult
     | Promise<AuthenticateResult>;
+  /** Called after welcome (auth ok); use to register sessions / rooms */
+  onConnection?: (ctx: ConnectionContext) => void | Promise<void>;
+  onDisconnect?: (ctx: ConnectionContext) => void | Promise<void>;
   onRequest?: (
     method: string,
     params: unknown,
@@ -224,6 +227,11 @@ export function attach(
             intervalMs: pingIntervalMs,
           }),
         );
+        try {
+          await options.onConnection?.(ctx);
+        } catch (err) {
+          console.warn('[ws-channel] onConnection error', err);
+        }
         if (autoServiceReady) {
           setTimeout(() => ctx.setServiceReady(true), 10);
         }
@@ -271,6 +279,11 @@ export function attach(
       metrics.connections_current = conns.size;
       metrics.closes++;
       emitMetrics();
+      try {
+        void options.onDisconnect?.(ctx);
+      } catch {
+        /* */
+      }
     });
   });
 

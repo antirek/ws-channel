@@ -12,6 +12,7 @@
     "test": "npm run build && node --test --test-reporter=spec packages/protocol/dist/protocol.test.js packages/client/dist/levels.test.js packages/client/dist/client.test.js packages/client/dist/shared-owner.test.js packages/server/dist/server.test.js",
     "test:e2e": "npm run build && npm --prefix e2e test",
     "demo": "npm run build && npm run start -w @mobilon/ws-channel-demo-server",
+    "publish:registry": "npm run build && npm publish -w @mobilon/ws-channel-protocol --registry http://npm.services.mobilon.ru/ && npm publish -w @mobilon/ws-channel-client --registry http://npm.services.mobilon.ru/ && npm publish -w @mobilon/ws-channel-server --registry http://npm.services.mobilon.ru/",
     "lint": "echo \"no eslint config yet\""
   },
   "devDependencies": {

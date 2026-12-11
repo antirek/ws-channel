@@ -12,7 +12,11 @@
   },
   "files": ["dist"],
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json",
+    "prepublishOnly": "npm run build"
+  },
+  "publishConfig": {
+    "registry": "http://npm.services.mobilon.ru/"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
