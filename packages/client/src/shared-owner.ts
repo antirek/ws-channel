@@ -78,6 +78,11 @@ export class SharedSocketOwner {
   private clientMetrics: ClientMetricsOption | undefined;
   private nextOwnerRequestId = 10_000;
   private serviceUp = false;
+  /** server→client invoke id → first tab result wins */
+  private pendingInvokes = new Map<
+    number,
+    {timer: ReturnType<typeof setTimeout>; settled: boolean}
+  >();
 
   constructor(options: SharedOwnerOptions) {
     this.url = options.url;
@@ -127,6 +132,7 @@ export class SharedSocketOwner {
     this.destroyed = true;
     this.clearReconnect();
     this.clearWatchdog();
+    this.clearPendingInvokes();
     this.ports.clear();
     this.pendingPorts.clear();
     const sock = this.socket;
@@ -176,6 +182,7 @@ export class SharedSocketOwner {
         serializeFrame({
           v: PROTOCOL_VERSION,
           type: 'request',
+          source: 'client',
           id,
           method: String(m.method),
           params: m.params,
@@ -184,8 +191,57 @@ export class SharedSocketOwner {
       return;
     }
 
+    if (m.type === 'invoke-result') {
+      this.settleInvokeResult(m);
+      return;
+    }
+
     if (m.type === 'detach') {
       this.detachPort(port);
+    }
+  }
+
+  private settleInvokeResult(m: Record<string, unknown>): void {
+    const id = Number(m.id);
+    if (!Number.isFinite(id)) return;
+    const pending = this.pendingInvokes.get(id);
+    if (!pending || pending.settled) return;
+    pending.settled = true;
+    clearTimeout(pending.timer);
+    this.pendingInvokes.delete(id);
+    if (!this.socket || this.socket.readyState !== WS_OPEN) return;
+    try {
+      if (m.ok) {
+        this.socket.send(
+          serializeFrame({
+            v: PROTOCOL_VERSION,
+            type: 'response',
+            source: 'client',
+            id,
+            ok: true,
+            result: m.result,
+          }),
+        );
+      } else {
+        const err = (m.error && typeof m.error === 'object' ?
+          m.error :
+          {}) as {code?: string; message?: string};
+        this.socket.send(
+          serializeFrame({
+            v: PROTOCOL_VERSION,
+            type: 'response',
+            source: 'client',
+            id,
+            ok: false,
+            error: {
+              code: err.code || 'handler_error',
+              message: err.message || 'invoke failed',
+            },
+          }),
+        );
+      }
+    } catch {
+      /* ignore */
     }
   }
 
@@ -234,6 +290,7 @@ export class SharedSocketOwner {
         serializeFrame({
           v: PROTOCOL_VERSION,
           type: 'request',
+          source: 'client',
           id,
           method: CLIENT_METRICS_METHOD,
           params: {
@@ -328,10 +385,14 @@ export class SharedSocketOwner {
       } else if (frame.type === 'event') {
         this.broadcast({
           type: 'event',
+          id: frame.id,
+          source: frame.source,
           name: frame.name,
           payload: frame.payload,
         });
-      } else if (frame.type === 'response') {
+      } else if (frame.type === 'request' && frame.source === 'server') {
+        this.dispatchServerInvoke(frame.id, frame.method, frame.params);
+      } else if (frame.type === 'response' && frame.source === 'server') {
         const dest = this.pendingPorts.get(frame.id);
         this.pendingPorts.delete(frame.id);
         const payload = {
@@ -355,6 +416,7 @@ export class SharedSocketOwner {
       if (gen !== this.generation) return;
       this.socket = null;
       this.clearWatchdog();
+      this.clearPendingInvokes();
       this.setLevels({transport: 'down'});
       if (
         !this.destroyed &&
@@ -364,6 +426,61 @@ export class SharedSocketOwner {
         this.scheduleReconnect();
       }
     };
+  }
+
+  private dispatchServerInvoke(
+    id: number,
+    method: string,
+    params: unknown,
+  ): void {
+    if (this.ports.size === 0) {
+      if (this.socket?.readyState === WS_OPEN) {
+        try {
+          this.socket.send(
+            serializeFrame({
+              v: PROTOCOL_VERSION,
+              type: 'response',
+              source: 'client',
+              id,
+              ok: false,
+              error: {code: 'no_handler', message: 'No tabs attached'},
+            }),
+          );
+        } catch {
+          /* */
+        }
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      const pending = this.pendingInvokes.get(id);
+      if (!pending || pending.settled) return;
+      pending.settled = true;
+      this.pendingInvokes.delete(id);
+      if (this.socket?.readyState === WS_OPEN) {
+        try {
+          this.socket.send(
+            serializeFrame({
+              v: PROTOCOL_VERSION,
+              type: 'response',
+              source: 'client',
+              id,
+              ok: false,
+              error: {code: 'timeout', message: 'Invoke timed out'},
+            }),
+          );
+        } catch {
+          /* */
+        }
+      }
+    }, 15_000);
+    this.pendingInvokes.set(id, {timer, settled: false});
+    this.broadcast({type: 'invoke', id, method, params});
+  }
+
+  private clearPendingInvokes(): void {
+    for (const [, p] of this.pendingInvokes) clearTimeout(p.timer);
+    this.pendingInvokes.clear();
   }
 
   private scheduleReconnect(): void {

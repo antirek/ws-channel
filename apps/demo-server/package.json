@@ -9,8 +9,8 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@mobilon/ws-channel-server": "0.1.0",
-    "@mobilon/ws-channel-protocol": "0.1.0"
+    "@mobilon/ws-channel-server": "0.2.0",
+    "@mobilon/ws-channel-protocol": "0.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

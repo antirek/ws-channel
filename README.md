@@ -119,9 +119,9 @@ Single-node MVP (Redis / sticky / resume — вне скоупа).
 
 | Package | Role |
 |---------|------|
-| `@mobilon/ws-channel-protocol` | types, parse/serialize, errors, jitter |
-| `@mobilon/ws-channel-client` | `WsChannel`, SharedWorker / `SharedSocketOwner` |
-| `@mobilon/ws-channel-server` | `attach(httpServer, options)` |
+| `@mobilon/ws-channel-protocol` | types, parse/serialize, `source`+`id` app frames, errors, jitter |
+| `@mobilon/ws-channel-client` | `WsChannel` (+ `onRequest`), SharedWorker / `SharedSocketOwner` |
+| `@mobilon/ws-channel-server` | `attach` + `ctx.sendEvent` / `ctx.request` (S→C invoke) |
 
 Publish target: внутренний npm registry, scope `@mobilon/*`.
 
@@ -156,12 +156,14 @@ const ch = new WsChannel({
 
 ch.on('ready', () => console.log('ready', ch.getLevels()));
 ch.on('not_ready', () => console.log('not ready', ch.getLevels()));
-ch.on('event', (e) => console.log(e.name, e.payload));
+ch.on('event', (e) => console.log(e.id, e.source, e.name, e.payload));
 ch.on('levels', (levels, ready) => { /* UI */ });
 
 await ch.start();
 const res = await ch.request('echo', { hello: 'world' });
 ```
+
+App frames: `{ v, type, source:'client'|'server', id, … }` (D12). Legacy frames without `source`/`event.id` still parse.
 
 ### Server
 
@@ -178,11 +180,14 @@ attach(server, {
   onRequest: async (method, params, ctx) => {
     if (method === 'echo') return params;
     ctx.sendEvent('tick', { at: Date.now() });
+    // optional: const local = await ctx.request('getState');
     return { ok: true };
   },
 });
 server.listen(4077);
 ```
+
+Client `onRequest` handles server→client invoke.
 
 ---
 

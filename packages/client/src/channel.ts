@@ -2,6 +2,7 @@ import {
   ConnectionClosedError,
   EventFrame,
   Frame,
+  FrameSource,
   Levels,
   NotReadyError,
   PROTOCOL_VERSION,
@@ -44,14 +45,26 @@ export interface WsChannelOptions {
    * Off by default. `true` → ttfr + tabs; or pick fields explicitly.
    */
   clientMetrics?: ClientMetricsOption;
+  /** Handle server→client invoke (`request` with source=server). */
+  onRequest?: (
+    method: string,
+    params: unknown,
+  ) => unknown | Promise<unknown>;
   WebSocketImpl?: new (url: string) => SocketLike;
 }
+
+export type ChannelEvent = {
+  name: string;
+  payload?: unknown;
+  id: number;
+  source: FrameSource;
+};
 
 type HandlerMap = {
   levels: (levels: Levels, ready: boolean) => void;
   ready: () => void;
   not_ready: () => void;
-  event: (ev: {name: string; payload?: unknown}) => void;
+  event: (ev: ChannelEvent) => void;
   error: (err: Error) => void;
 };
 
@@ -207,6 +220,7 @@ export class WsChannel {
     const frame = {
       v: PROTOCOL_VERSION,
       type: 'request' as const,
+      source: 'client' as const,
       id,
       method,
       params,
@@ -329,10 +343,17 @@ export class WsChannel {
           this.levels.set(msg.levels);
         } else if (msg.type === 'event') {
           for (const fn of this.handlers.event) {
-            fn({name: msg.name, payload: msg.payload});
+            fn({
+              name: msg.name,
+              payload: msg.payload,
+              id: typeof msg.id === 'number' ? msg.id : 0,
+              source: msg.source === 'client' ? 'client' : 'server',
+            });
           }
         } else if (msg.type === 'response') {
           this.settlePending(msg.id, msg.ok, msg.result, msg.error);
+        } else if (msg.type === 'invoke') {
+          void this.handleSharedInvoke(port, msg);
         } else if (msg.type === 'session') {
           this.sessionId = msg.sessionId;
           // Re-emit levels so UI can refresh sessionId without a level change
@@ -343,6 +364,38 @@ export class WsChannel {
       };
       port.postMessage(initMsg || {type: 'attach'});
     });
+  }
+
+  private async handleSharedInvoke(
+    port: MessagePort,
+    msg: {id?: unknown; method?: unknown; params?: unknown},
+  ): Promise<void> {
+    const id = Number(msg.id);
+    const method = String(msg.method ?? '');
+    if (!Number.isFinite(id) || !method) return;
+    try {
+      if (!this.options.onRequest) {
+        port.postMessage({
+          type: 'invoke-result',
+          id,
+          ok: false,
+          error: {code: 'no_handler', message: 'No onRequest handler'},
+        });
+        return;
+      }
+      const result = await this.options.onRequest(method, msg.params);
+      port.postMessage({type: 'invoke-result', id, ok: true, result});
+    } catch (err) {
+      port.postMessage({
+        type: 'invoke-result',
+        id,
+        ok: false,
+        error: {
+          code: 'handler_error',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
   }
 
   private wireSharedBridge(port: MessagePort): void {
@@ -560,6 +613,7 @@ export class WsChannel {
         void this.ensureService();
         break;
       case 'response':
+        if (frame.source !== 'server') break;
         this.settlePending(
           frame.id,
           frame.ok,
@@ -567,9 +621,18 @@ export class WsChannel {
           frame.error,
         );
         break;
+      case 'request':
+        if (frame.source !== 'server') break;
+        void this.handleServerRequest(frame.id, frame.method, frame.params);
+        break;
       case 'event':
         for (const fn of this.handlers.event) {
-          fn({name: frame.name, payload: frame.payload});
+          fn({
+            name: frame.name,
+            payload: frame.payload,
+            id: frame.id,
+            source: frame.source,
+          });
         }
         break;
       case 'service.ready':
@@ -604,6 +667,59 @@ export class WsChannel {
       return;
     }
     // Default: wait for server service.ready (demo sends it after welcome path)
+  }
+
+  private async handleServerRequest(
+    id: number,
+    method: string,
+    params: unknown,
+  ): Promise<void> {
+    const sock = this.socket;
+    if (!sock || sock.readyState !== WS_OPEN) return;
+    try {
+      if (!this.options.onRequest) {
+        sock.send(
+          serializeFrame({
+            v: PROTOCOL_VERSION,
+            type: 'response',
+            source: 'client',
+            id,
+            ok: false,
+            error: {code: 'no_handler', message: 'No onRequest handler'},
+          }),
+        );
+        return;
+      }
+      const result = await this.options.onRequest(method, params);
+      sock.send(
+        serializeFrame({
+          v: PROTOCOL_VERSION,
+          type: 'response',
+          source: 'client',
+          id,
+          ok: true,
+          result,
+        }),
+      );
+    } catch (err) {
+      try {
+        sock.send(
+          serializeFrame({
+            v: PROTOCOL_VERSION,
+            type: 'response',
+            source: 'client',
+            id,
+            ok: false,
+            error: {
+              code: 'handler_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          }),
+        );
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   private settlePending(

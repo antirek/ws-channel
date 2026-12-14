@@ -4,6 +4,8 @@ import {WebSocketServer, WebSocket} from 'ws';
 import {
   PROTOCOL_VERSION,
   Frame,
+  FrameIdAllocator,
+  TimeoutError,
   parseFrame,
   serializeFrame,
 } from '@mobilon/ws-channel-protocol';
@@ -59,6 +61,8 @@ export interface ConnectionContext {
   sessionId: string;
   subject?: string;
   sendEvent: (name: string, payload?: unknown) => void;
+  /** Server→client invoke (awaits client response). */
+  request: (method: string, params?: unknown, timeoutMs?: number) => Promise<unknown>;
   setServiceReady: (ready: boolean, reason?: string) => void;
   setFrozen: (frozen: boolean) => void;
   close: (code?: number, reason?: string) => void;
@@ -83,6 +87,12 @@ export interface AttachedServer {
   getClientMetrics(): ClientMetricsReport[];
 }
 
+type PendingInvoke = {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
 interface ConnState {
   sessionId: string;
   subject?: string;
@@ -91,6 +101,8 @@ interface ConnState {
   missedPings: number;
   /** When true, skip outbound pings (demo freeze) */
   frozen: boolean;
+  ids: FrameIdAllocator;
+  pendingInvokes: Map<number, PendingInvoke>;
 }
 
 export function attach(
@@ -193,11 +205,21 @@ export function attach(
       serviceReady: false,
       missedPings: 0,
       frozen: false,
+      ids: new FrameIdAllocator(),
+      pendingInvokes: new Map(),
     };
     conns.set(ws, state);
     metrics.connections_current = conns.size;
     metrics.accepts++;
     emitMetrics();
+
+    const rejectPendingInvokes = (err: Error) => {
+      for (const [, p] of state.pendingInvokes) {
+        clearTimeout(p.timer);
+        p.reject(err);
+      }
+      state.pendingInvokes.clear();
+    };
 
     const ctx: ConnectionContext = {
       sessionId,
@@ -210,11 +232,42 @@ export function attach(
             serializeFrame({
               v: PROTOCOL_VERSION,
               type: 'event',
+              source: 'server',
+              id: state.ids.alloc(),
               name,
               payload,
             }),
           );
         }
+      },
+      request(method, params, timeoutMs = 15_000) {
+        if (ws.readyState !== WebSocket.OPEN) {
+          return Promise.reject(new Error('Connection not open'));
+        }
+        const id = state.ids.alloc();
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            state.pendingInvokes.delete(id);
+            reject(new TimeoutError(`Server request ${method} (#${id}) timed out`));
+          }, timeoutMs);
+          state.pendingInvokes.set(id, {resolve, reject, timer});
+          try {
+            ws.send(
+              serializeFrame({
+                v: PROTOCOL_VERSION,
+                type: 'request',
+                source: 'server',
+                id,
+                method,
+                params,
+              }),
+            );
+          } catch (err) {
+            clearTimeout(timer);
+            state.pendingInvokes.delete(id);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
       },
       setServiceReady(ready, reason) {
         state.serviceReady = ready;
@@ -298,7 +351,23 @@ export function attach(
         return;
       }
 
-      if (frame.type === 'request') {
+      if (frame.type === 'response' && frame.source === 'client') {
+        const pending = state.pendingInvokes.get(frame.id);
+        if (!pending) return;
+        state.pendingInvokes.delete(frame.id);
+        clearTimeout(pending.timer);
+        if (frame.ok) pending.resolve(frame.result);
+        else {
+          const err = new Error(frame.error?.message || 'Request failed');
+          (err as Error & {code?: string}).code =
+            frame.error?.code || 'request_failed';
+          pending.reject(err);
+        }
+        return;
+      }
+
+      // Client→server RPC (legacy frames without source normalize to client)
+      if (frame.type === 'request' && frame.source === 'client') {
         try {
           let result: unknown;
           if (frame.method === CLIENT_METRICS_METHOD) {
@@ -312,6 +381,7 @@ export function attach(
             serializeFrame({
               v: PROTOCOL_VERSION,
               type: 'response',
+              source: 'server',
               id: frame.id,
               ok: true,
               result,
@@ -322,6 +392,7 @@ export function attach(
             serializeFrame({
               v: PROTOCOL_VERSION,
               type: 'response',
+              source: 'server',
               id: frame.id,
               ok: false,
               error: {
@@ -335,6 +406,7 @@ export function attach(
     });
 
     ws.on('close', () => {
+      rejectPendingInvokes(new Error('Connection closed'));
       conns.delete(ws);
       clientMetricsBySession.delete(sessionId);
       metrics.connections_current = conns.size;

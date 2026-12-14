@@ -16,6 +16,26 @@ export function isReady(levels: Levels): boolean {
   );
 }
 
+/** Who sent an app-level frame (request / response / event). */
+export type FrameSource = 'client' | 'server';
+
+export function peerSource(source: FrameSource): FrameSource {
+  return source === 'client' ? 'server' : 'client';
+}
+
+/** Monotonic id allocator for one side (`source`). */
+export class FrameIdAllocator {
+  private next: number;
+
+  constructor(start = 1) {
+    this.next = start;
+  }
+
+  alloc(): number {
+    return this.next++;
+  }
+}
+
 export type FrameType =
   | 'hello'
   | 'welcome'
@@ -56,6 +76,7 @@ export interface PongFrame extends BaseFrame {
 
 export interface RequestFrame extends BaseFrame {
   type: 'request';
+  source: FrameSource;
   id: number;
   method: string;
   params?: unknown;
@@ -63,14 +84,17 @@ export interface RequestFrame extends BaseFrame {
 
 export interface ResponseFrame extends BaseFrame {
   type: 'response';
+  source: FrameSource;
   id: number;
   ok: boolean;
   result?: unknown;
-  error?: { code: string; message: string; data?: unknown };
+  error?: {code: string; message: string; data?: unknown};
 }
 
 export interface EventFrame extends BaseFrame {
   type: 'event';
+  source: FrameSource;
+  id: number;
   name: string;
   payload?: unknown;
 }
@@ -84,6 +108,8 @@ export interface ServiceNotReadyFrame extends BaseFrame {
   reason?: string;
 }
 
+export type AppFrame = RequestFrame | ResponseFrame | EventFrame;
+
 export type Frame =
   | HelloFrame
   | WelcomeFrame
@@ -95,10 +121,23 @@ export type Frame =
   | ServiceReadyFrame
   | ServiceNotReadyFrame;
 
+export function isAppFrameType(
+  type: string,
+): type is 'request' | 'response' | 'event' {
+  return type === 'request' || type === 'response' || type === 'event';
+}
+
 export function serializeFrame(frame: Frame): string {
   return JSON.stringify(frame);
 }
 
+/**
+ * Parse + normalize app frames.
+ * Legacy (pre-D12) frames without `source` / `event.id` are accepted with defaults:
+ * - request → source client
+ * - response / event → source server
+ * - missing event.id → 0
+ */
 export function parseFrame(raw: string): Frame {
   let data: unknown;
   try {
@@ -119,7 +158,81 @@ export function parseFrame(raw: string): Frame {
   if (typeof obj.type !== 'string') {
     throw new ProtocolError('invalid_frame', 'Missing frame type');
   }
+
+  if (isAppFrameType(obj.type)) {
+    return normalizeAppFrame(obj);
+  }
+
   return obj as unknown as Frame;
+}
+
+function normalizeAppFrame(obj: Record<string, unknown>): AppFrame {
+  const type = obj.type as 'request' | 'response' | 'event';
+  let source: FrameSource;
+  if (obj.source === 'client' || obj.source === 'server') {
+    source = obj.source;
+  } else if (obj.source !== undefined) {
+    throw new ProtocolError('invalid_frame', `Invalid source=${String(obj.source)}`);
+  } else {
+    // Legacy defaults by historical direction
+    source = type === 'request' ? 'client' : 'server';
+  }
+
+  if (typeof obj.id !== 'number' || !Number.isFinite(obj.id)) {
+    if (type === 'event' && obj.id === undefined) {
+      // Legacy events had no id
+      return {
+        v: PROTOCOL_VERSION,
+        type: 'event',
+        source,
+        id: 0,
+        name: String(obj.name ?? ''),
+        payload: obj.payload,
+      };
+    }
+    throw new ProtocolError('invalid_frame', 'App frame requires numeric id');
+  }
+
+  if (type === 'request') {
+    if (typeof obj.method !== 'string') {
+      throw new ProtocolError('invalid_frame', 'request.method required');
+    }
+    return {
+      v: PROTOCOL_VERSION,
+      type: 'request',
+      source,
+      id: obj.id,
+      method: obj.method,
+      params: obj.params,
+    };
+  }
+
+  if (type === 'response') {
+    if (typeof obj.ok !== 'boolean') {
+      throw new ProtocolError('invalid_frame', 'response.ok required');
+    }
+    return {
+      v: PROTOCOL_VERSION,
+      type: 'response',
+      source,
+      id: obj.id,
+      ok: obj.ok,
+      result: obj.result,
+      error: obj.error as ResponseFrame['error'],
+    };
+  }
+
+  if (typeof obj.name !== 'string') {
+    throw new ProtocolError('invalid_frame', 'event.name required');
+  }
+  return {
+    v: PROTOCOL_VERSION,
+    type: 'event',
+    source,
+    id: obj.id,
+    name: obj.name,
+    payload: obj.payload,
+  };
 }
 
 export class ProtocolError extends Error {

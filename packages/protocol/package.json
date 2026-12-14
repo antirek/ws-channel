@@ -1,6 +1,6 @@
 {
   "name": "@mobilon/ws-channel-protocol",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ws-channel protocol types and helpers",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

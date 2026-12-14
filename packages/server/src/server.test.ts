@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {describe, it, before, after} from 'node:test';
 import http from 'node:http';
 import WebSocket from 'ws';
-import {attach} from './index';
+import {attach, type ConnectionContext} from './index';
 import {
   PROTOCOL_VERSION,
   parseFrame,
@@ -109,6 +109,7 @@ describe('ws-channel server', () => {
       serializeFrame({
         v: PROTOCOL_VERSION,
         type: 'request',
+        source: 'client',
         id: 1,
         method: 'echo',
         params: {a: 1},
@@ -133,6 +134,7 @@ describe('ws-channel server', () => {
       serializeFrame({
         v: PROTOCOL_VERSION,
         type: 'request',
+        source: 'client',
         id: 2,
         method: 'boom',
       }),
@@ -177,6 +179,73 @@ describe('ws-channel server', () => {
     await new Promise((r) => setTimeout(r, 50));
   });
 
+  it('server request gets client response', async () => {
+    const box: {ctx?: ConnectionContext} = {};
+    const queue: ReturnType<typeof parseFrame>[] = [];
+    const waiters: Array<(f: ReturnType<typeof parseFrame>) => void> = [];
+    const take = () =>
+      new Promise<ReturnType<typeof parseFrame>>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('frame timeout')), 3000);
+        const deliver = (f: ReturnType<typeof parseFrame>) => {
+          clearTimeout(t);
+          resolve(f);
+        };
+        if (queue.length) deliver(queue.shift()!);
+        else waiters.push(deliver);
+      });
+
+    const invServer = http.createServer();
+    const inv = attach(invServer, {
+      path: '/ws-channel',
+      pingIntervalMs: 5000,
+      autoServiceReady: false,
+      authenticate: () => ({ok: true, subject: 'inv'}),
+      onConnection: (ctx) => {
+        box.ctx = ctx;
+      },
+    });
+    await new Promise<void>((resolve) => {
+      invServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const invPort = (invServer.address() as {port: number}).port;
+    const ws = new WebSocket(`ws://127.0.0.1:${invPort}/ws-channel`);
+    await waitOpen(ws);
+    ws.on('message', (data) => {
+      const f = parseFrame(String(data));
+      const w = waiters.shift();
+      if (w) w(f);
+      else queue.push(f);
+    });
+    ws.send(serializeFrame({v: PROTOCOL_VERSION, type: 'hello', token: 'x'}));
+    assert.equal((await take()).type, 'welcome');
+    assert.equal((await take()).type, 'ping');
+    assert.ok(box.ctx);
+
+    const resultPromise = box.ctx.request('getLocal', {k: 1}, 2000);
+    const req = await take();
+    assert.equal(req.type, 'request');
+    if (req.type === 'request') {
+      assert.equal(req.source, 'server');
+      assert.equal(req.method, 'getLocal');
+      ws.send(
+        serializeFrame({
+          v: PROTOCOL_VERSION,
+          type: 'response',
+          source: 'client',
+          id: req.id,
+          ok: true,
+          result: {local: true, params: req.params},
+        }),
+      );
+    }
+    assert.deepEqual(await resultPromise, {local: true, params: {k: 1}});
+    ws.close();
+    inv.close();
+    await new Promise<void>((resolve, reject) => {
+      invServer.close((err) => (err ? reject(err) : resolve()));
+    });
+  });
+
   it('stores client.metrics reports per session', async () => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws-channel`);
     await waitOpen(ws);
@@ -190,6 +259,7 @@ describe('ws-channel server', () => {
       serializeFrame({
         v: PROTOCOL_VERSION,
         type: 'request',
+        source: 'client',
         id: 7,
         method: 'client.metrics',
         params: {v: 1, trigger: 'ready', ttfrMs: 42, tabs: 3, sharedMode: 'worker'},
