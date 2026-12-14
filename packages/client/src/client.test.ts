@@ -183,4 +183,27 @@ describe('WsChannel direct', () => {
     assert.notEqual(ch.getSessionId(), firstSession);
     ch.stop();
   });
+
+  it('handles server→client invoke via onRequest', async () => {
+    const ch = new WsChannel({
+      url: `ws://127.0.0.1:${port}/ws-channel`,
+      transport: 'direct',
+      getToken: async () => 'duplex',
+      onRequest: async (method, params) => {
+        if (method === 'getLocal') return {local: true, params};
+        throw new Error(`unknown ${method}`);
+      },
+    });
+    await ch.start();
+    await waitReady(ch);
+    const sessionId = ch.getSessionId();
+    assert.ok(sessionId);
+    // populate contexts map (set on first client→server request)
+    await ch.request('echo', {warm: 1});
+    const ctx = contexts.get(sessionId!);
+    assert.ok(ctx);
+    const result = await ctx!.request('getLocal', {k: 2}, 3000);
+    assert.deepEqual(result, {local: true, params: {k: 2}});
+    ch.stop();
+  });
 });

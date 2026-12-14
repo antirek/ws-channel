@@ -163,7 +163,7 @@ await ch.start();
 const res = await ch.request('echo', { hello: 'world' });
 ```
 
-App frames: `{ v, type, source:'client'|'server', id, … }` (D12). Legacy frames without `source`/`event.id` still parse.
+App frames: `{ v, type, source:'client'|'server', id, … }` (D12) — `source` и `id` обязательны.
 
 ### Server
 

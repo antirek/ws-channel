@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {describe, it, before, after, beforeEach, afterEach} from 'node:test';
 import http from 'node:http';
 import WebSocket from 'ws';
-import {attach} from '@mobilon/ws-channel-server';
+import {attach, type ConnectionContext} from '@mobilon/ws-channel-server';
 import {
   SharedOwnerRegistry,
   SharedSocketOwner,
@@ -67,6 +67,7 @@ describe('SharedSocketOwner multi-tab', () => {
   let port: number;
   let attached: ReturnType<typeof attach>;
   let registry: SharedOwnerRegistry;
+  const contexts = new Map<string, ConnectionContext>();
 
   before(async () => {
     server = http.createServer((_req, res) => {
@@ -77,7 +78,11 @@ describe('SharedSocketOwner multi-tab', () => {
       path: '/ws-channel',
       pingIntervalMs: 100,
       idleMissedPings: 20,
+      onConnection: (ctx) => {
+        contexts.set(ctx.sessionId, ctx);
+      },
       onRequest: async (method, params, ctx) => {
+        contexts.set(ctx.sessionId, ctx);
         if (method === 'echo') return {echo: params, sessionId: ctx.sessionId};
         if (method === 'broadcast') {
           ctx.sendEvent('fanout', params);
@@ -261,5 +266,42 @@ describe('SharedSocketOwner multi-tab', () => {
     // one new accept (not one per tab)
     assert.ok(attached.metrics.accepts <= acceptsBefore + 2);
     assert.equal(tabs[0].owner.getPortCount(), 3);
+  });
+
+  it('server invoke fan-out: first tab result wins', async () => {
+    const key = 'mt-invoke';
+    const tabs = [0, 1].map((i) => attachTab(key, i));
+    await waitReady(tabs[0].owner);
+    const sessionId = tabs[0].owner.getSessionId();
+    assert.ok(sessionId);
+    const ctx = contexts.get(sessionId!);
+    assert.ok(ctx);
+
+    let answered = 0;
+    tabs.forEach((t) => {
+      t.tabEnd.onmessage = (ev) => {
+        const msg = ev.data as {
+          type?: string;
+          id?: number;
+          method?: string;
+          params?: unknown;
+        };
+        if (msg?.type !== 'invoke') return;
+        answered++;
+        // only tab0 replies — first (only) result wins
+        if (t === tabs[0]) {
+          t.tabEnd.postMessage({
+            type: 'invoke-result',
+            id: msg.id,
+            ok: true,
+            result: {from: 'tab0', params: msg.params},
+          });
+        }
+      };
+    });
+
+    const result = await ctx!.request('getTabState', {n: 1}, 3000);
+    assert.deepEqual(result, {from: 'tab0', params: {n: 1}});
+    assert.equal(answered, 2); // both tabs saw invoke
   });
 });

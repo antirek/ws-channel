@@ -132,11 +132,8 @@ export function serializeFrame(frame: Frame): string {
 }
 
 /**
- * Parse + normalize app frames.
- * Legacy (pre-D12) frames without `source` / `event.id` are accepted with defaults:
- * - request → source client
- * - response / event → source server
- * - missing event.id → 0
+ * Parse + validate frames. App frames (request/response/event) require
+ * `source: 'client'|'server'` and numeric `id` — no legacy defaults.
  */
 export function parseFrame(raw: string): Frame {
   let data: unknown;
@@ -168,28 +165,15 @@ export function parseFrame(raw: string): Frame {
 
 function normalizeAppFrame(obj: Record<string, unknown>): AppFrame {
   const type = obj.type as 'request' | 'response' | 'event';
-  let source: FrameSource;
-  if (obj.source === 'client' || obj.source === 'server') {
-    source = obj.source;
-  } else if (obj.source !== undefined) {
-    throw new ProtocolError('invalid_frame', `Invalid source=${String(obj.source)}`);
-  } else {
-    // Legacy defaults by historical direction
-    source = type === 'request' ? 'client' : 'server';
+  if (obj.source !== 'client' && obj.source !== 'server') {
+    throw new ProtocolError(
+      'invalid_frame',
+      `App frame requires source client|server, got ${String(obj.source)}`,
+    );
   }
+  const source: FrameSource = obj.source;
 
   if (typeof obj.id !== 'number' || !Number.isFinite(obj.id)) {
-    if (type === 'event' && obj.id === undefined) {
-      // Legacy events had no id
-      return {
-        v: PROTOCOL_VERSION,
-        type: 'event',
-        source,
-        id: 0,
-        name: String(obj.name ?? ''),
-        payload: obj.payload,
-      };
-    }
     throw new ProtocolError('invalid_frame', 'App frame requires numeric id');
   }
 

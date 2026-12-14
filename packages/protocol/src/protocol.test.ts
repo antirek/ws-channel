@@ -88,32 +88,38 @@ describe('protocol', () => {
     }
   });
 
-  it('legacy app frames get source / event.id defaults', () => {
-    const req = parseFrame(
-      JSON.stringify({
-        v: 1,
-        type: 'request',
-        id: 1,
-        method: 'echo',
-      }),
+  it('rejects app frames without source or id', () => {
+    assert.throws(
+      () =>
+        parseFrame(
+          JSON.stringify({v: 1, type: 'request', id: 1, method: 'echo'}),
+        ),
+      ProtocolError,
     );
-    assert.equal(req.type, 'request');
-    if (req.type === 'request') assert.equal(req.source, 'client');
-
-    const res = parseFrame(
-      JSON.stringify({v: 1, type: 'response', id: 1, ok: true, result: null}),
+    assert.throws(
+      () =>
+        parseFrame(
+          JSON.stringify({
+            v: 1,
+            type: 'response',
+            source: 'server',
+            ok: true,
+          }),
+        ),
+      ProtocolError,
     );
-    assert.equal(res.type, 'response');
-    if (res.type === 'response') assert.equal(res.source, 'server');
-
-    const ev = parseFrame(
-      JSON.stringify({v: 1, type: 'event', name: 'x', payload: 1}),
+    assert.throws(
+      () =>
+        parseFrame(
+          JSON.stringify({
+            v: 1,
+            type: 'event',
+            source: 'server',
+            name: 'x',
+          }),
+        ),
+      ProtocolError,
     );
-    assert.equal(ev.type, 'event');
-    if (ev.type === 'event') {
-      assert.equal(ev.source, 'server');
-      assert.equal(ev.id, 0);
-    }
   });
 
   it('rejects bad json / version / invalid source', () => {
